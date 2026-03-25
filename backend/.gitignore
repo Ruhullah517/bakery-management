@@ -1,0 +1,6 @@
+# Do not commit secrets
+.env
+service-account.json
+*-credentials*.json
+
+node_modules/

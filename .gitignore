@@ -1,0 +1,54 @@
+# =========================
+# Node / dependencies
+# =========================
+node_modules/
+**/node_modules/
+
+# =========================
+# Environment / secrets
+# =========================
+.env
+.env.*
+service-account.json
+**/*-credentials*.json
+
+# =========================
+# Build outputs
+# =========================
+dist/
+frontend/dist/
+**/dist/
+
+# Electron builder artifacts / caches (optional, but harmless)
+out/
+.cache/
+.vite/
+
+# Bundled runtime (created during build)
+resources/node.exe
+
+# =========================
+# Local databases / generated data
+# =========================
+**/*.db
+data/
+backend/data/
+**/backend/data/
+
+# =========================
+# Logs / misc
+# =========================
+*.log
+*.swp
+*.swo
+*.tmp
+
+# =========================
+# OS / editor
+# =========================
+.DS_Store
+Thumbs.db
+
+.vscode/
+.idea/
+

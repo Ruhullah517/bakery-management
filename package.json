@@ -1,0 +1,38 @@
+{
+  "name": "grocery-retail-system",
+  "version": "1.0.0",
+  "author": "Bakery Management",
+  "private": true,
+  "description": "Offline-first grocery store retail management system (Electron + React + Express + SQLite)",
+  "main": "electron-main.js",
+  "scripts": {
+    "dev:backend": "cd backend && npm start",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev:electron": "cross-env NODE_ENV=development electron .",
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:electron\"",
+    "build:frontend": "cd frontend && npm run build",
+    "copy-node": "node scripts/copy-node.js",
+    "build": "npm run copy-node && npm run build:frontend && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win",
+    "start": "electron ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "concurrently": "^9.0.0",
+    "cross-env": "^7.0.3",
+    "electron": "^31.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.bakery.management",
+    "productName": "Bakery Management",
+    "directories": { "output": "dist" },
+    "files": ["electron-main.js", "frontend/dist/**/*", "package.json"],
+    "extraResources": [
+      { "from": "backend", "to": "backend", "filter": ["**/*", "!data/**", "!.env"] },
+      { "from": "resources/node.exe", "to": "node.exe" }
+    ],
+    "win": { "target": "nsis", "icon": null, "signAndEditExecutable": false },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}
+
