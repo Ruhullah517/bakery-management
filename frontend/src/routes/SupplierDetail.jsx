@@ -43,6 +43,13 @@ export default function SupplierDetail() {
   });
   const [submitting, setSubmitting] = useState(false);
 
+  // Supplier return modal state
+  const [returnPurchase, setReturnPurchase] = useState(null);
+  const [returnItems, setReturnItems] = useState([]);
+  const [returnQuantities, setReturnQuantities] = useState({});
+  const [returnNote, setReturnNote] = useState('');
+  const [returnSubmitting, setReturnSubmitting] = useState(false);
+
   async function loadSupplier() {
     if (!id) return;
     try {
@@ -107,6 +114,38 @@ export default function SupplierDetail() {
     }
   }
 
+  async function openReturn(purchase) {
+    setError(null);
+    setReturnSubmitting(false);
+    setReturnPurchase(purchase);
+    setReturnNote('');
+    try {
+      const res = await fetch(`${API}/purchases/${purchase.id}/items`, {
+        headers: getAuthHeaders()
+      });
+      if (!res.ok) throw new Error('Failed to load purchase items');
+      const data = await res.json();
+      setReturnItems(data || []);
+      const init = {};
+      (data || []).forEach(it => {
+        init[it.id] = '';
+      });
+      setReturnQuantities(init);
+    } catch (err) {
+      setError(err.message);
+      setReturnItems([]);
+      setReturnQuantities({});
+    }
+  }
+
+  function closeReturn() {
+    setReturnPurchase(null);
+    setReturnItems([]);
+    setReturnQuantities({});
+    setReturnNote('');
+    setReturnSubmitting(false);
+  }
+
   async function handleAddPayment(e) {
     e.preventDefault();
     if (!selectedPurchase) return;
@@ -150,6 +189,52 @@ export default function SupplierDetail() {
       setError(err.message);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  const estimatedSupplierReturn = returnItems.reduce(
+    (sum, it) => sum + (Number(returnQuantities[it.id] || 0) || 0) * (Number(it.unit_cost) || 0),
+    0
+  );
+
+  async function processSupplierReturn() {
+    if (!returnPurchase || returnSubmitting) return;
+    const payloadItems = (returnItems || [])
+      .map(it => {
+        const qty = Number(returnQuantities[it.id] || 0) || 0;
+        if (qty <= 0) return null;
+        return { purchase_item_id: it.id, quantity: qty };
+      })
+      .filter(Boolean);
+
+    if (payloadItems.length === 0) {
+      setError('Enter at least one return quantity.');
+      return;
+    }
+
+    setReturnSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API}/purchases/${returnPurchase.id}/returns`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          items: payloadItems,
+          note: returnNote.trim() || undefined
+        })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Failed to process supplier return');
+
+      closeReturn();
+      setSelectedPurchase(null);
+      setPayments([]);
+      await loadPurchases();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setReturnSubmitting(false);
     }
   }
 
@@ -241,31 +326,61 @@ export default function SupplierDetail() {
             </thead>
             <tbody>
               {purchases.map(p => (
-                <tr key={p.id} className="border-b border-slate-100 hover:bg-slate-50">
-                  <td className="py-2 px-3">{formatDateDDMMYY(p.purchase_date)}</td>
-                  <td className="py-2 px-3 text-right">{formatAmount(p.total_amount)}</td>
-                  <td className="py-2 px-3 text-right">{formatAmount(p.paid_amount)}</td>
-                  <td className="py-2 px-3 text-right font-medium text-amber-700">{formatAmount(p.due_amount)}</td>
-                  <td className="py-2 px-3">
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-[10px] ${
-                        p.payment_status === 'paid' ? 'bg-green-100 text-green-700' :
-                        p.payment_status === 'partial' ? 'bg-yellow-100 text-yellow-700' : 'bg-slate-200 text-slate-600'
-                      }`}
+                (() => {
+                  const isReturned =
+                    Number(p.total_amount) <= 0.0001 && Number(p.paid_amount) <= 0.0001;
+                  return (
+                    <tr
+                      key={p.id}
+                      className={`border-b border-slate-100 ${isReturned ? 'bg-slate-50 text-slate-400' : 'hover:bg-slate-50'}`}
                     >
-                      {p.payment_status}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3">
-                    <button
-                      type="button"
-                      onClick={() => openManage(p)}
-                      className="text-blue-600 hover:underline text-xs"
-                    >
-                      Manage
-                    </button>
-                  </td>
-                </tr>
+                      <td className="py-2 px-3">{formatDateDDMMYY(p.purchase_date)}</td>
+                      <td className="py-2 px-3 text-right">
+                        {isReturned ? <span className="font-medium">Returned</span> : formatAmount(p.total_amount)}
+                      </td>
+                      <td className="py-2 px-3 text-right">{isReturned ? '—' : formatAmount(p.paid_amount)}</td>
+                      <td className="py-2 px-3 text-right font-medium text-amber-700">{isReturned ? '—' : formatAmount(p.due_amount)}</td>
+                      <td className="py-2 px-3">
+                        {isReturned ? (
+                          <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] bg-slate-200 text-slate-600">returned</span>
+                        ) : (
+                          <span
+                            className={`inline-flex rounded-full px-2 py-0.5 text-[10px] ${
+                              p.payment_status === 'paid'
+                                ? 'bg-green-100 text-green-700'
+                                : p.payment_status === 'partial'
+                                ? 'bg-yellow-100 text-yellow-700'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {p.payment_status}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-3">
+                        <div className="flex gap-2 items-center">
+                          <button
+                            type="button"
+                            onClick={() => openManage(p)}
+                            className={`text-blue-600 hover:underline text-xs ${isReturned ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            disabled={isReturned}
+                          >
+                            Manage
+                          </button>
+                          {!isReturned && (
+                            <button
+                              type="button"
+                              onClick={() => openReturn(p)}
+                              className="text-red-600 hover:underline text-xs"
+                            >
+                              Return
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })()
               ))}
             </tbody>
           </table>
@@ -376,6 +491,103 @@ export default function SupplierDetail() {
               {Number(selectedPurchase.due_amount || 0) <= 0.001 && (
                 <p className="text-sm text-green-600 font-medium">This purchase is fully paid.</p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {returnPurchase && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white rounded-lg max-w-2xl w-full max-h-[92vh] overflow-auto shadow-xl">
+            <div className="p-4 border-b border-slate-200 flex justify-between items-center">
+              <h2 className="font-semibold text-slate-900">
+                Supplier return (Purchase {formatDateDDMMYY(returnPurchase.purchase_date)})
+              </h2>
+              <button type="button" onClick={closeReturn} className="text-slate-500 hover:text-slate-700 text-xl">&times;</button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              <div className="flex items-center justify-between border-t pt-2">
+                <div className="text-sm text-slate-600">
+                  Estimated refund / correction
+                </div>
+                <div className="text-base font-semibold text-slate-900">
+                  {formatAmount(estimatedSupplierReturn)}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 overflow-hidden">
+                <table className="min-w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-left text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="py-2 px-3">Product</th>
+                      <th className="py-2 px-3 text-right">Purchased Qty</th>
+                      <th className="py-2 px-3 text-right">Unit Cost</th>
+                      <th className="py-2 px-3 text-right">Line Total</th>
+                      <th className="py-2 px-3 text-right">Return Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(returnItems || []).map(it => (
+                      <tr key={it.id} className="border-b border-slate-100 last:border-0">
+                        <td className="py-2 px-3">{it.product_name}</td>
+                        <td className="py-2 px-3 text-right">{formatAmount(it.quantity)}</td>
+                        <td className="py-2 px-3 text-right">{formatAmount(it.unit_cost)}</td>
+                        <td className="py-2 px-3 text-right">{formatAmount(it.line_total)}</td>
+                        <td className="py-2 px-3 text-right">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max={Number(it.quantity) || 0}
+                            className="w-28 text-right rounded border border-slate-300 px-2 py-1 text-xs"
+                            value={returnQuantities[it.id] ?? ''}
+                            onChange={e => {
+                              const v = e.target.value;
+                              setReturnQuantities(prev => ({ ...prev, [it.id]: v }));
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Note (optional)</label>
+                <input
+                  type="text"
+                  className="w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                  value={returnNote}
+                  onChange={e => setReturnNote(e.target.value)}
+                  placeholder="Reason for supplier return"
+                />
+              </div>
+
+              {error && (
+                <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-800">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pb-2">
+                <button
+                  type="button"
+                  onClick={processSupplierReturn}
+                  disabled={returnSubmitting}
+                  className="rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {returnSubmitting ? 'Processing...' : 'Process return'}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeReturn}
+                  className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           </div>
         </div>

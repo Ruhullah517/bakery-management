@@ -44,6 +44,9 @@ export default function Purchases() {
   const [recentlyAddedPurchases, setRecentlyAddedPurchases] = useState([]);
   const [detailItems, setDetailItems] = useState([]);
   const [detailPurchase, setDetailPurchase] = useState(null);
+  const [returnQuantities, setReturnQuantities] = useState({});
+  const [returnNote, setReturnNote] = useState('');
+  const [returnSubmitting, setReturnSubmitting] = useState(false);
 
   async function loadProducts() {
     try {
@@ -107,6 +110,13 @@ export default function Purchases() {
       const data = await res.json();
       setDetailPurchase(purchase);
       setDetailItems(data);
+      const init = {};
+      (data || []).forEach(it => {
+        init[it.id] = '';
+      });
+      setReturnQuantities(init);
+      setReturnNote('');
+      setReturnSubmitting(false);
     } catch (err) {
       setError(err.message || 'Failed to load purchase items');
     }
@@ -115,6 +125,53 @@ export default function Purchases() {
   function closeDetails() {
     setDetailPurchase(null);
     setDetailItems([]);
+    setReturnQuantities({});
+    setReturnNote('');
+    setReturnSubmitting(false);
+  }
+
+  const estimatedSupplierReturn = detailItems.reduce((sum, it) => {
+    const qty = Number(returnQuantities[it.id] || 0) || 0;
+    return sum + qty * (Number(it.unit_cost) || 0);
+  }, 0);
+
+  async function processSupplierReturn() {
+    if (!detailPurchase || returnSubmitting) return;
+    const payloadItems = (detailItems || [])
+      .map(it => {
+        const qty = Number(returnQuantities[it.id] || 0) || 0;
+        if (qty <= 0) return null;
+        return { purchase_item_id: it.id, quantity: qty };
+      })
+      .filter(Boolean);
+
+    if (payloadItems.length === 0) {
+      setError('Enter at least one return quantity.');
+      return;
+    }
+
+    setReturnSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch(`${'http://localhost:3001/api'}/purchases/${detailPurchase.id}/returns`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          items: payloadItems,
+          note: returnNote.trim() || undefined
+        })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || 'Failed to process supplier return');
+
+      closeDetails();
+      await loadPurchases();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setReturnSubmitting(false);
+    }
   }
 
   const purchaseTotal = items.reduce(
@@ -635,6 +692,7 @@ export default function Purchases() {
                   <th className="py-1 pr-2 text-right">Unit Cost</th>
                   <th className="py-1 pr-2 text-right">Sale Price</th>
                   <th className="py-1 pr-2 text-right">Line Total</th>
+                  <th className="py-1 pr-2 text-right">Return Qty</th>
                 </tr>
               </thead>
               <tbody>
@@ -656,11 +714,53 @@ export default function Purchases() {
                     <td className="py-1 pr-2 text-right">
                       {formatAmount(it.line_total)}
                     </td>
+                    <td className="py-1 pr-2 text-right">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        max={Number(it.quantity) || 0}
+                        className="w-24 text-right rounded border border-slate-300 px-2 py-1 text-xs"
+                        value={returnQuantities[it.id] ?? ''}
+                        onChange={e => {
+                          const v = e.target.value;
+                          setReturnQuantities(prev => ({ ...prev, [it.id]: v }));
+                        }}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between border-t border-slate-200 pt-3">
+              <div className="text-xs font-medium text-slate-700">
+                Estimated return correction
+              </div>
+              <div className="text-sm font-semibold text-slate-900">
+                {formatAmount(estimatedSupplierReturn)}
+              </div>
+            </div>
+            <div className="mt-3">
+              <label className="block text-xs font-medium text-slate-600 mb-1">
+                Note (optional)
+              </label>
+              <input
+                type="text"
+                className="w-full rounded border border-slate-300 px-3 py-2 text-sm"
+                value={returnNote}
+                onChange={e => setReturnNote(e.target.value)}
+                placeholder="Reason for supplier return"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-4 pb-1">
+              <button
+                type="button"
+                onClick={processSupplierReturn}
+                disabled={returnSubmitting}
+                className="rounded-md bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {returnSubmitting ? 'Processing...' : 'Process return'}
+              </button>
               <button
                 type="button"
                 onClick={closeDetails}

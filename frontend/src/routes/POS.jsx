@@ -38,7 +38,8 @@ export default function POS() {
     ? customers.filter(
         c =>
           (c.name && c.name.toLowerCase().includes(customerSearch.toLowerCase().trim())) ||
-          (c.phone && c.phone.toString().includes(customerSearch.trim()))
+          (c.phone && c.phone.toString().includes(customerSearch.trim())) ||
+          (c.cnic && c.cnic.toString().includes(customerSearch.trim()))
       ).slice(0, 10)
     : [];
 
@@ -503,7 +504,7 @@ export default function POS() {
                       <input
                         type="text"
                         className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
-                        placeholder="Type to search customer (name or phone)..."
+                        placeholder="Type to search customer (name/phone/CNIC)..."
                         value={customerSearch}
                         onChange={e => setCustomerSearch(e.target.value)}
                       />

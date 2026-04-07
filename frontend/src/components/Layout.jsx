@@ -112,6 +112,16 @@ export default function Layout({ children }) {
           >
             Sales
           </Link>
+          <Link
+            to="/reports"
+            className={
+              location.pathname === '/reports'
+                ? `${linkBase} bg-blue-600`
+                : linkBase
+            }
+          >
+            Reports
+          </Link>
           {isAdmin && (
             <Link
               to="/users"

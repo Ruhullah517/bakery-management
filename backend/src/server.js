@@ -874,6 +874,64 @@ async function createApp() {
     });
   });
 
+  // Reports (summary)
+  // Profit approximation:
+  // - total investment = sum of purchases.total_amount
+  // - total sales = sum of sales.total_amount
+  // - profit = sales - investment
+  // Note: This is a simple gross margin approximation using totals, not per-item historical COGS.
+  app.get('/api/reports/summary', authMiddleware, async (req, res) => {
+    const monthRaw = req.query.month;
+    const yearRaw = req.query.year;
+
+    const month = monthRaw != null && monthRaw !== '' ? parseInt(monthRaw, 10) : null;
+    const year = yearRaw != null && yearRaw !== '' ? parseInt(yearRaw, 10) : null;
+
+    let salesSql = `SELECT COALESCE(SUM(total_amount), 0) AS total_sales FROM sales WHERE 1=1`;
+    let purchasesSql = `SELECT COALESCE(SUM(total_amount), 0) AS total_investment FROM purchases WHERE 1=1`;
+    const paramsSales = [];
+    const paramsPurchases = [];
+
+    if (month != null && month >= 1 && month <= 12) {
+      salesSql += ` AND cast(strftime('%m', sale_date) as integer) = ?`;
+      purchasesSql += ` AND cast(strftime('%m', purchase_date) as integer) = ?`;
+      paramsSales.push(month);
+      paramsPurchases.push(month);
+    }
+
+    if (year != null && !Number.isNaN(year)) {
+      salesSql += ` AND strftime('%Y', sale_date) = ?`;
+      purchasesSql += ` AND strftime('%Y', purchase_date) = ?`;
+      paramsSales.push(String(year));
+      paramsPurchases.push(String(year));
+    }
+
+    try {
+      const [salesRow, purchasesRow] = await Promise.all([
+        get(salesSql, paramsSales),
+        get(purchasesSql, paramsPurchases)
+      ]);
+
+      const totalSales = Number(salesRow?.total_sales || 0);
+      const totalInvestment = Number(purchasesRow?.total_investment || 0);
+      const profit = totalSales - totalInvestment;
+      const profitMarginPercent =
+        totalSales > 0 ? (profit / totalSales) * 100 : null;
+
+      res.json({
+        month: month != null ? month : null,
+        year: year != null ? year : null,
+        total_investment: totalInvestment,
+        total_sales: totalSales,
+        profit,
+        profit_margin_percent: profitMarginPercent
+      });
+    } catch (err) {
+      console.error('Error building report summary', err);
+      res.status(500).json({ message: 'Failed to build report summary' });
+    }
+  });
+
   // Sales (POS)
 
   app.get('/api/sales', authMiddleware, async (req, res) => {
@@ -1137,6 +1195,153 @@ async function createApp() {
     }
   });
 
+  // Sales returns (customer returns)
+  // Corrects the original sale totals + stock by reducing sale_items quantities and updating sales totals.
+  app.post('/api/sales/:id/returns', authMiddleware, adminOnly, async (req, res) => {
+    const saleId = Number(req.params.id);
+    const { items, note } = req.body || {};
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: 'Return items are required' });
+    }
+
+    const sale = await get(
+      'SELECT id, invoice_number, total_amount, paid_amount, payment_method, discount_amount, tax_amount FROM sales WHERE id = ?',
+      [saleId]
+    );
+    if (!sale) return res.status(404).json({ message: 'Sale not found' });
+
+    const saleItems = await all(
+      `SELECT si.id,
+              si.product_id,
+              si.quantity,
+              si.unit_price,
+              si.discount,
+              si.line_total
+       FROM sale_items si
+       WHERE si.sale_id = ?
+       ORDER BY si.id`,
+      [saleId]
+    );
+
+    if (!saleItems.length) {
+      return res.status(400).json({ message: 'Sale has no items' });
+    }
+
+    const saleItemMap = new Map(saleItems.map(si => [Number(si.id), si]));
+    const originalSubtotal = saleItems.reduce((sum, si) => sum + (Number(si.line_total) || 0), 0);
+
+    let removedSubtotal = 0;
+    const computed = [];
+
+    for (const it of items) {
+      const saleItemId = Number(it.sale_item_id);
+      const returnQty = Number(it.quantity);
+
+      if (!saleItemId || !Number.isFinite(returnQty) || returnQty <= 0) {
+        return res.status(400).json({ message: 'Each return item must include sale_item_id and a valid quantity' });
+      }
+
+      const saleItem = saleItemMap.get(saleItemId);
+      if (!saleItem) return res.status(400).json({ message: `Sale item not found: ${saleItemId}` });
+
+      const maxQty = Number(saleItem.quantity) || 0;
+      if (returnQty > maxQty) {
+        return res.status(400).json({ message: `Return quantity exceeds sold quantity for item ${saleItemId}` });
+      }
+
+      const remainingQty = maxQty - returnQty;
+      const unitPrice = Number(saleItem.unit_price) || 0;
+      const originalDiscount = Number(saleItem.discount) || 0;
+      const remainingDiscount = maxQty > 0 ? originalDiscount * (remainingQty / maxQty) : 0;
+      const remainingLineTotal = Math.max(0, remainingQty * unitPrice - remainingDiscount);
+      const removedLineTotal = (Number(saleItem.line_total) || 0) - remainingLineTotal;
+
+      removedSubtotal += removedLineTotal;
+
+      computed.push({
+        sale_item_id: saleItemId,
+        product_id: Number(saleItem.product_id),
+        returnQty,
+        remainingQty,
+        remainingDiscount,
+        remainingLineTotal,
+        unitPrice
+      });
+    }
+
+    const ratioRemoved = originalSubtotal > 0 ? removedSubtotal / originalSubtotal : 0;
+    const newSubtotal = Math.max(0, originalSubtotal - removedSubtotal);
+
+    const origDiscountAmount = Number(sale.discount_amount) || 0;
+    const origTaxAmount = Number(sale.tax_amount) || 0;
+    const newDiscountAmount = Math.max(0, origDiscountAmount - origDiscountAmount * ratioRemoved);
+    const newTaxAmount = Math.max(0, origTaxAmount - origTaxAmount * ratioRemoved);
+    const newTotalAmount = Math.max(0, newSubtotal - newDiscountAmount + newTaxAmount);
+    const refundTotal = Math.max(0, (Number(sale.total_amount) || 0) - newTotalAmount);
+
+    const paymentMethod = (sale.payment_method || '').toString().trim();
+    let newPaidAmount = Number(sale.paid_amount) || 0;
+    if (paymentMethod === 'cash' || paymentMethod === 'card') {
+      newPaidAmount = Math.max(0, newPaidAmount - refundTotal);
+    }
+    if (newPaidAmount > newTotalAmount) newPaidAmount = newTotalAmount;
+
+    const payDate = new Date().toISOString().slice(0, 10);
+    const adminNote = (note && String(note).trim()) || `Return from sale ${saleId}`;
+
+    try {
+      const updated = await runInTransaction(async tx => {
+        // Update items + stock
+        for (const c of computed) {
+          if (c.remainingQty <= 0.0000001) {
+            await tx.run('DELETE FROM sale_items WHERE id = ?', [c.sale_item_id]);
+          } else {
+            await tx.run(
+              'UPDATE sale_items SET quantity = ?, discount = ?, line_total = ? WHERE id = ?',
+              [c.remainingQty, c.remainingDiscount, c.remainingLineTotal, c.sale_item_id]
+            );
+          }
+
+          await tx.run(
+            'UPDATE products SET current_stock = current_stock + ? WHERE id = ?',
+            [c.returnQty, c.product_id]
+          );
+          await tx.run(
+            `INSERT INTO stock_movements
+             (product_id, type, quantity, unit_cost, ref_type, ref_id)
+             VALUES (?, 'sale_return', ?, ?, 'sale_return', ?)`,
+            [c.product_id, c.returnQty, c.unitPrice, saleId]
+          );
+        }
+
+        await tx.run(
+          'UPDATE sales SET subtotal = ?, discount_amount = ?, tax_amount = ?, total_amount = ?, paid_amount = ? WHERE id = ?',
+          [newSubtotal, newDiscountAmount, newTaxAmount, newTotalAmount, newPaidAmount, saleId]
+        );
+
+        if ((paymentMethod === 'cash' || paymentMethod === 'card') && refundTotal > 0) {
+          await tx.run(
+            'INSERT INTO sale_payments (sale_id, amount, payment_date, method, note) VALUES (?, ?, ?, ?, ?)',
+            [saleId, -refundTotal, payDate, paymentMethod, adminNote]
+          );
+        }
+
+        return {
+          id: saleId,
+          total_amount: newTotalAmount,
+          paid_amount: newPaidAmount,
+          balance_due: Math.max(0, newTotalAmount - newPaidAmount)
+        };
+      });
+
+      res.json({ ...updated, refund_total: refundTotal });
+    } catch (err) {
+      console.error('Error processing sale return', err);
+      res.status(400).json({ message: err.message || 'Failed to process return' });
+    }
+  });
+
   // Purchases (stock in)
 
   app.get('/api/purchases', authMiddleware, async (_req, res) => {
@@ -1309,6 +1514,148 @@ async function createApp() {
     } catch (err) {
       console.error('Error creating purchase', err);
       res.status(400).json({ message: err.message || 'Invalid purchase' });
+    }
+  });
+
+  // Purchases returns (supplier returns)
+  // Corrects the original purchase totals + stock by reducing purchase_items quantities and updating purchases totals.
+  app.post('/api/purchases/:id/returns', authMiddleware, adminOnly, async (req, res) => {
+    const purchaseId = Number(req.params.id);
+    const { items, note } = req.body || {};
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: 'Return items are required' });
+    }
+
+    const purchase = await get(
+      'SELECT id, total_amount, paid_amount, payment_status FROM purchases WHERE id = ?',
+      [purchaseId]
+    );
+    if (!purchase) return res.status(404).json({ message: 'Purchase not found' });
+
+    const purchaseItems = await all(
+      `SELECT pi.id,
+              pi.product_id,
+              pi.quantity,
+              pi.unit_cost,
+              pi.line_total
+       FROM purchase_items pi
+       WHERE pi.purchase_id = ?
+       ORDER BY pi.id`,
+      [purchaseId]
+    );
+
+    if (!purchaseItems.length) {
+      return res.status(400).json({ message: 'Purchase has no items' });
+    }
+
+    const purchaseItemMap = new Map(purchaseItems.map(pi => [Number(pi.id), pi]));
+    const originalTotal = purchaseItems.reduce((sum, pi) => sum + (Number(pi.line_total) || 0), 0);
+
+    let removedTotal = 0;
+    const computed = [];
+
+    for (const it of items) {
+      const purchaseItemId = Number(it.purchase_item_id);
+      const returnQty = Number(it.quantity);
+
+      if (!purchaseItemId || !Number.isFinite(returnQty) || returnQty <= 0) {
+        return res.status(400).json({ message: 'Each return item must include purchase_item_id and a valid quantity' });
+      }
+
+      const purchaseItem = purchaseItemMap.get(purchaseItemId);
+      if (!purchaseItem) return res.status(400).json({ message: `Purchase item not found: ${purchaseItemId}` });
+
+      const maxQty = Number(purchaseItem.quantity) || 0;
+      if (returnQty > maxQty) {
+        return res.status(400).json({ message: `Return quantity exceeds purchased quantity for item ${purchaseItemId}` });
+      }
+
+      const remainingQty = maxQty - returnQty;
+      const unitCost = Number(purchaseItem.unit_cost) || 0;
+      const remainingLineTotal = remainingQty * unitCost;
+      const removedLineTotal = (Number(purchaseItem.line_total) || 0) - remainingLineTotal;
+
+      removedTotal += removedLineTotal;
+
+      computed.push({
+        purchase_item_id: purchaseItemId,
+        product_id: Number(purchaseItem.product_id),
+        returnQty,
+        remainingQty,
+        unitCost,
+        remainingLineTotal
+      });
+    }
+
+    const newTotalAmount = Math.max(0, (Number(purchase.total_amount) || 0) - removedTotal);
+    const shouldCashRefund =
+      String(purchase.payment_status || '') === 'paid' ||
+      Math.abs((Number(purchase.paid_amount) || 0) - (Number(purchase.total_amount) || 0)) < 0.001;
+
+    let newPaidAmount = Number(purchase.paid_amount) || 0;
+    if (shouldCashRefund) {
+      newPaidAmount = Math.max(0, newPaidAmount - removedTotal);
+    }
+    if (newPaidAmount > newTotalAmount) newPaidAmount = newTotalAmount;
+
+    let newPaymentStatus = 'unpaid';
+    if (newPaidAmount <= 0.0001) newPaymentStatus = 'unpaid';
+    else if (Math.abs(newPaidAmount - newTotalAmount) < 0.0001) newPaymentStatus = 'paid';
+    else newPaymentStatus = 'partial';
+
+    const payDate = new Date().toISOString().slice(0, 10);
+    const adminNote = (note && String(note).trim()) || `Return from purchase ${purchaseId}`;
+
+    try {
+      const updated = await runInTransaction(async tx => {
+        for (const c of computed) {
+          if (c.remainingQty <= 0.0000001) {
+            await tx.run('DELETE FROM purchase_items WHERE id = ?', [c.purchase_item_id]);
+          } else {
+            await tx.run(
+              'UPDATE purchase_items SET quantity = ?, line_total = ? WHERE id = ?',
+              [c.remainingQty, c.remainingLineTotal, c.purchase_item_id]
+            );
+          }
+
+          await tx.run(
+            'UPDATE products SET current_stock = current_stock - ? WHERE id = ?',
+            [c.returnQty, c.product_id]
+          );
+          await tx.run(
+            `INSERT INTO stock_movements
+             (product_id, type, quantity, unit_cost, ref_type, ref_id)
+             VALUES (?, 'purchase_return', ?, ?, 'purchase_return', ?)`,
+            [c.product_id, -c.returnQty, c.unitCost, purchaseId]
+          );
+        }
+
+        await tx.run(
+          'UPDATE purchases SET total_amount = ?, paid_amount = ?, payment_status = ? WHERE id = ?',
+          [newTotalAmount, newPaidAmount, newPaymentStatus, purchaseId]
+        );
+
+        if (shouldCashRefund && removedTotal > 0) {
+          await tx.run(
+            'INSERT INTO purchase_payments (purchase_id, payment_date, method, amount, note) VALUES (?, ?, ?, ?, ?)',
+            [purchaseId, payDate, 'cash_refund', -removedTotal, adminNote]
+          );
+        }
+
+        return {
+          id: purchaseId,
+          total_amount: newTotalAmount,
+          paid_amount: newPaidAmount,
+          due_amount: Math.max(0, newTotalAmount - newPaidAmount),
+          payment_status: newPaymentStatus
+        };
+      });
+
+      res.json({ ...updated, refund_total: removedTotal });
+    } catch (err) {
+      console.error('Error processing purchase return', err);
+      res.status(400).json({ message: err.message || 'Failed to process return' });
     }
   });
 

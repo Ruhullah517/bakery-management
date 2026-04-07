@@ -12,6 +12,7 @@ import Sales from './routes/Sales';
 import CustomerDetail from './routes/CustomerDetail';
 import Suppliers from './routes/Suppliers';
 import SupplierDetail from './routes/SupplierDetail';
+import Reports from './routes/Reports';
 import Layout from './components/Layout';
 
 function ProtectedRoute({ children }) {
@@ -122,6 +123,16 @@ export default function App() {
           <ProtectedRoute>
             <Layout>
               <Sales />
+            </Layout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/reports"
+        element={
+          <ProtectedRoute>
+            <Layout>
+              <Reports />
             </Layout>
           </ProtectedRoute>
         }

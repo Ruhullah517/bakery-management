@@ -458,6 +458,8 @@ export default function Products() {
                     <option value="kg">Kg</option>
                     <option value="pack">Pack</option>
                     <option value="liter">Liter</option>
+                    <option value="foot">Foot</option>
+                    <option value="meter">Meter</option>
                   </select>
                 </div>
                 <div>
